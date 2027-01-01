@@ -22,6 +22,13 @@ const PRICE_RULE = 'the unit price of units taken from a source order is the pri
 const PRICE_RULE_AR = 'سعر الوحدة للوحدات المأخوذة من أمر مصدر هو السعر الذي اشتُريت به ولا يمكن تغييره';
 const PRICE_WAY = 'keep the stored unit price on that part and save again.';
 const PRICE_WAY_AR = 'أبقِ سعر الوحدة المخزن على هذا المكوّن ثم احفظ مرة أخرى.';
+const taxOf = (part) => (emptyV(part.taxPercent) ? 14 : part.taxPercent);
+const TAX_RULE = 'the tax percent of units taken from a source order is the one they were bought with and cannot be changed';
+const TAX_RULE_AR = 'نسبة الضريبة للوحدات المأخوذة من أمر مصدر هي النسبة التي اشتُريت بها ولا يمكن تغييرها';
+const TAX_WAY = 'keep the stored tax percent on that part and save again.';
+const TAX_WAY_AR = 'أبقِ نسبة الضريبة المخزنة على هذا المكوّن ثم احفظ مرة أخرى.';
+const BOTH_WAY = 'keep the stored unit price and tax percent on that part and save again.';
+const BOTH_WAY_AR = 'أبقِ سعر الوحدة ونسبة الضريبة المخزنين على هذا المكوّن ثم احفظ مرة أخرى.';
 
 const ALLOC_OWNED_FIELDS =[['status', 'status'], ['poNumber', 'PO number'], ['sendPoId', 'PO group'], ['source', 'source']];
 export const allocPartClientRefusal = (storedOrder, newItems, orders) => {
@@ -32,7 +39,7 @@ export const allocPartClientRefusal = (storedOrder, newItems, orders) => {
     const sentIdN = new Map();
     sent.forEach(c => { const k = partIdKey(c); if (k) sentIdN.set(k, (sentIdN.get(k) || 0) + 1); });
     const used = new Set();
-    const owned = [], raise = new Map(), badQty = [], withdrawn = [], priced = [];
+    const owned = [], raise = new Map(), badQty = [], withdrawn = [], priced = [], taxed = [];
     storedPl.forEach((pl, s) => {
         const k = partIdKey(s);
         if (!k || !isRealStockAllocation(storedOrder, s, orders)) return;
@@ -45,6 +52,7 @@ export const allocPartClientRefusal = (storedOrder, newItems, orders) => {
         const ch = ALLOC_OWNED_FIELDS.filter(([f]) => (f === 'status' ? canonStatus(s[f]) !== canonStatus(c[f]) : String(s[f] ?? '') !== String(c[f] ?? '')));
         if (ch.length) owned.push({ s, ch: ch.map(([f, en]) => `${en} ${showV(s[f])} -> ${showV(c[f])}`) });
         if (isBought(s) && !sameTerm(s.unitCost, c.unitCost)) priced.push({ s, v: c.unitCost });
+        if (isBought(s) && !sameTerm(taxOf(s), taxOf(c))) taxed.push({ s, v: taxOf(c) });
         if (sameTerm(s.quantity, c.quantity)) return;
         const newQ = (typeof c.quantity === 'number' || (typeof c.quantity === 'string' && c.quantity.trim() !== '')) ? Number(c.quantity) : NaN;
         if (!(Number.isFinite(newQ) && newQ > 0)) { badQty.push({ s, v: c.quantity }); return; }
@@ -76,7 +84,7 @@ export const allocPartClientRefusal = (storedOrder, newItems, orders) => {
         r.free = free;
         return r.extra > free;
     });
-    if (!owned.length && !over.length && !badQty.length && !withdrawn.length && !priced.length) return null;
+    if (!owned.length && !over.length && !badQty.length && !withdrawn.length && !priced.length && !taxed.length) return null;
     const en = [], ar = [];
     if (owned.length) {
         en.push(`${owned.length > 1 ? owned.length + ' parts' : 'a part'} taken from stock would change what the stock order owns: ${owned.slice(0, 3).map(o => `${o.s.description || o.s.id} (from stock order ${ref(o.s)}: ${o.ch.join(', ')})`).join('; ')}. The status, PO number and source of a stock-allocation part follow its stock order; this order cannot award it again or issue its own PO on it`);
@@ -113,7 +121,16 @@ export const allocPartClientRefusal = (storedOrder, newItems, orders) => {
         const some = priced.slice(0, 3);
         en.push(`${PRICE_RULE}: ${some.map(p => `${p.s.description || p.s.id} (from stock order ${ref(p.s)}: ${showV(p.s.unitCost)} -> ${showV(p.v)})`).join('; ')}`);
         ar.push(`${PRICE_RULE_AR} (${some.map(p => `${p.s.description || p.s.id} من أمر المخزون ${ref(p.s)}: ${showV(p.s.unitCost)} -> ${showV(p.v)}`).join('، ')})`);
-        if (en.length === 1) return refusal(storedOrder, en, ar, PRICE_WAY, PRICE_WAY_AR);
+    }
+    if (taxed.length) {
+        const some = taxed.slice(0, 3);
+        en.push(`${TAX_RULE}: ${some.map(p => `${p.s.description || p.s.id} (from stock order ${ref(p.s)}: ${showV(taxOf(p.s))} -> ${showV(p.v)})`).join('; ')}`);
+        ar.push(`${TAX_RULE_AR} (${some.map(p => `${p.s.description || p.s.id} من أمر المخزون ${ref(p.s)}: ${showV(taxOf(p.s))} -> ${showV(p.v)}`).join('، ')})`);
+    }
+    if (!owned.length && !over.length && !badQty.length && !withdrawn.length) {
+        if (!taxed.length) return refusal(storedOrder, en, ar, PRICE_WAY, PRICE_WAY_AR);
+        if (!priced.length) return refusal(storedOrder, en, ar, TAX_WAY, TAX_WAY_AR);
+        return refusal(storedOrder, en, ar, BOTH_WAY, BOTH_WAY_AR);
     }
     const cancelled = over.filter(r => r.so && canonStatus(r.so.status) === 'REJECTED');
     const stockWay = withdrawn.length ? '' : '; then Allocate stock again (it takes what the stock part still holds and makes the rest a procurement part to award and order), or lower the quantity';
@@ -152,11 +169,11 @@ export const unnumberedPartRefusal = (storedOrder, newItems, orders) => {
     groups.forEach(({ stored, sent }) => {
         const free = new Set(stored);
         const pair = (c, fits) => {
-            const s = [...free].find(x => sameTerm(x.unitCost, c.unitCost) && fits(x));
+            const s = [...free].find(x => sameTerm(x.unitCost, c.unitCost) && sameTerm(taxOf(x), taxOf(c)) && fits(x));
             if (s) free.delete(s);
             return Boolean(s);
         };
-        // Equal price and equal status first, then a part not bought, so a bought part stays left over when in doubt.
+        // Equal price, tax percent and status first, then a part not bought, so a bought part stays left over when in doubt.
         const left = sent
             .filter(c => !pair(c, s => canonStatus(s.status) === canonStatus(c.status)))
             .filter(c => !pair(c, s => !isBought(s)) && !pair(c, () => true));
@@ -167,7 +184,7 @@ export const unnumberedPartRefusal = (storedOrder, newItems, orders) => {
     const what = (s) => s.description || s.allocatedFromStockCompId || 'a part without an id';
     const whatAr = (s) => s.description || s.allocatedFromStockCompId || 'مكوّن بلا معرّف';
     return refusal(storedOrder,
-        [`${PRICE_RULE}: ${some.map(s => `${what(s)} (from stock order ${ref(s)}, stored unit price ${showV(s.unitCost)})`).join('; ')}`],
-        [`${PRICE_RULE_AR} (${some.map(s => `${whatAr(s)} من أمر المخزون ${ref(s)}، سعر الوحدة المخزن ${showV(s.unitCost)}`).join('، ')})`],
-        PRICE_WAY, PRICE_WAY_AR);
+        [`${PRICE_RULE}, and ${TAX_RULE}: ${some.map(s => `${what(s)} (from stock order ${ref(s)}, stored unit price ${showV(s.unitCost)}, stored tax percent ${showV(taxOf(s))})`).join('; ')}`],
+        [`${PRICE_RULE_AR}، و${TAX_RULE_AR} (${some.map(s => `${whatAr(s)} من أمر المخزون ${ref(s)}، سعر الوحدة المخزن ${showV(s.unitCost)}، نسبة الضريبة المخزنة ${showV(taxOf(s))}`).join('، ')})`],
+        BOTH_WAY, BOTH_WAY_AR);
 };
